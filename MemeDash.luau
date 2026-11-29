@@ -1076,16 +1076,14 @@ local TABS = {
 
 -- 1. MOVE
 do
-    local left, right = buildPage("Movement", "Hotkeys")
-    toggleRow(left, "Auto Farm 100m", "FlyFarm")
+    local left, right = buildPage("Movement", "Farm")
     toggleRow(left, "Speed 300 (X)", "Speed")
     toggleRow(left, "Fly (E)", "Fly")
     toggleRow(left, "Noclip", "Noclip")
-    keyRow(right, "B", "open / close menu")
-    keyRow(right, "X", "speed 300")
-    keyRow(right, "E", "fly")
-    hrRow(right)
-    noteRow(right, "With the menu open, the character controls are paused and the mouse is free.")
+    hrRow(left)
+    noteRow(left, "With the menu open, the character controls are paused and the mouse is free.")
+    toggleRow(right, "Auto Farm 100m", "FlyFarm")
+    noteRow(right, "Holds you at 100 m altitude to farm distance. It does not run together with Fly.")
 end
 
 -- 2. ESP
