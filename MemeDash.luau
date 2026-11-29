@@ -1,4 +1,4 @@
--- MovementSense V3.0 - MemeDash
+-- MovementSense V4.0 - MemeDash
 -- Menu novo (layout do mockup), Input Capture, watermark, hotkeys e otimizacoes.
 
 local cloneref = cloneref or function(x) return x end
@@ -20,7 +20,7 @@ end
 if setfpscap then pcall(setfpscap, 240) end
 
 -- Constantes
-local VERSION = "V3.0"
+local VERSION = "V4.0"
 local METER = 0.28                  -- 1 stud = 0.28 m (usado no ESP)
 local FARM_HEIGHT = 100 / METER     -- 100 m reais em studs (~357)
 local SPEED_VALUE = 300
@@ -34,7 +34,7 @@ local State = {
     Players = false, Bots = false, LightBoost = false, AntiAFK = false,
     Headless = false, Korblox = false,
     -- configuracoes do menu
-    Watermark = true, CustomCursor = true, Compact = false, Resizable = true,
+    Watermark = true, CustomCursor = false, Resizable = true,
 }
 
 local connections = {}
@@ -339,10 +339,13 @@ ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
 do
     local hui = gethui and gethui()
-    for _, parent in ipairs({ CoreGui, hui }) do
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    for _, parent in ipairs({ CoreGui, hui, playerGui }) do
         if parent then
-            local old = parent:FindFirstChild("BaconScriptHub")
-            if old then old:Destroy() end
+            for _, name in ipairs({ "BaconScriptHub", "MovementSenseMobile", "MS_Overlay", "MovementSense", "MovementSenseAvatar" }) do
+                local old = parent:FindFirstChild(name)
+                if old then pcall(function() old:Destroy() end) end
+            end
         end
     end
     if syn and syn.protect_gui then pcall(syn.protect_gui, ScreenGui) end
@@ -453,10 +456,30 @@ end
 ------------------------------------------------------------------
 -- GUI: tema, ajudantes, arrastar/redimensionar
 ------------------------------------------------------------------
-local FONT, FONT_BOLD = Enum.Font.Arial, Enum.Font.ArialBold
+local FONT, FONT_BOLD = Enum.Font.GothamMedium, Enum.Font.GothamBold
 local TAB_NAMES = { "MOVE", "ESP", "WORLD", "SET", "AVATAR", "INFO" }
 
 local THEMES = {
+    Neverlose = {
+        bg = Color3.fromRGB(7, 15, 30), panel = Color3.fromRGB(9, 21, 40),
+        border = Color3.fromRGB(16, 34, 60), panelBorder = Color3.fromRGB(17, 38, 68),
+        line = Color3.fromRGB(16, 34, 60), sidebar = Color3.fromRGB(9, 20, 38),
+        sidebarBorder = Color3.fromRGB(16, 34, 60), tabActive = Color3.fromRGB(13, 52, 88),
+        tabHover = Color3.fromRGB(12, 32, 58), text = Color3.fromRGB(214, 222, 235),
+        muted = Color3.fromRGB(112, 128, 150), box = Color3.fromRGB(40, 48, 62),
+        boxBorder = Color3.fromRGB(60, 72, 92), field = Color3.fromRGB(7, 17, 33),
+        fieldBorder = Color3.fromRGB(20, 42, 72), bad = Color3.fromRGB(230, 80, 80),
+    },
+    Midnight = {
+        bg = Color3.fromRGB(8, 8, 8), panel = Color3.fromRGB(18, 18, 18),
+        border = Color3.fromRGB(37, 37, 37), panelBorder = Color3.fromRGB(37, 37, 37),
+        line = Color3.fromRGB(37, 37, 37), sidebar = Color3.fromRGB(16, 16, 16),
+        sidebarBorder = Color3.fromRGB(37, 37, 37), tabActive = Color3.fromRGB(15, 29, 35),
+        tabHover = Color3.fromRGB(26, 26, 26), text = Color3.fromRGB(235, 235, 235),
+        muted = Color3.fromRGB(125, 125, 125), box = Color3.fromRGB(45, 45, 45),
+        boxBorder = Color3.fromRGB(60, 60, 60), field = Color3.fromRGB(24, 24, 24),
+        fieldBorder = Color3.fromRGB(37, 37, 37), bad = Color3.fromRGB(230, 80, 80),
+    },
     Classic = {
         bg = Color3.fromRGB(16, 16, 16), panel = Color3.fromRGB(21, 21, 21),
         border = Color3.fromRGB(85, 85, 85), panelBorder = Color3.fromRGB(69, 69, 69),
@@ -488,11 +511,11 @@ local THEMES = {
         fieldBorder = Color3.fromRGB(70, 70, 74), bad = Color3.fromRGB(235, 90, 90),
     },
 }
-local THEME_NAMES = { "Classic", "Dark", "Minimal" }
+local THEME_NAMES = { "Neverlose", "Midnight", "Classic", "Dark", "Minimal" }
 
 local ACCENTS = {
+    { "Blue", Color3.fromRGB(0, 163, 255) },
     { "Lime", Color3.fromRGB(164, 207, 40) },
-    { "Cyan", Color3.fromRGB(82, 199, 236) },
     { "Magenta", Color3.fromRGB(198, 89, 200) },
     { "Orange", Color3.fromRGB(240, 150, 40) },
     { "Red", Color3.fromRGB(230, 70, 70) },
@@ -501,7 +524,9 @@ local ACCENTS = {
 
 local CURSOR_STYLES = { "Classic white", "Accent", "Dark" }
 
-local Settings = { theme = 1, scale = 100, opacity = 100, accent = 1, cursorStyle = 1 }
+local Settings = { theme = 1, scale = 100, opacity = 100, accent = 1, cursorStyle = 1, fps = 240 }
+local FPS_MIN, FPS_MAX, FPS_DEFAULT = 30, 1000, 240
+local FPS_PRESETS = { 60, 144, 240, 360, 500, 1000 }
 
 local palette = {}
 local bindings = {}      -- { objeto, propriedade, chave da paleta }
@@ -623,16 +648,16 @@ local capture = { active = false }
 ------------------------------------------------------------------
 -- GUI: janela principal
 ------------------------------------------------------------------
-local MIN_W, MIN_H, MAX_W, MAX_H = 550, 450, 1600, 1000
+local MIN_W, MIN_H, MAX_W, MAX_H = 660, 470, 1600, 1000
 local cam = workspace.CurrentCamera
 local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-local startW = math.clamp(math.floor(vp.X * 0.9), MIN_W, 840)
-local startH = math.clamp(math.floor(vp.Y * 0.85), MIN_H, 720)
+local startW = math.clamp(math.floor(vp.X * 0.9), MIN_W, 900)
+local startH = math.clamp(math.floor(vp.Y * 0.85), MIN_H, 640)
 
 local opacityTargets = {}
 local rowLayouts = {}
 
-local MainFrame, uiScale, headingLabel, panelsHolder, sidebar, FpsLabel, resizeHandle
+local MainFrame, uiScale, headingLabel, panelsHolder, sidebar, FpsLabel, resizeHandle, PingLabel
 
 do
     MainFrame = new("Frame", {
@@ -642,113 +667,94 @@ do
     }, ScreenGui)
     bind(MainFrame, "BackgroundColor3", "bg")
     stroke(MainFrame, "border")
+    new("UICorner", { CornerRadius = UDim.new(0, 8) }, MainFrame)
     table.insert(opacityTargets, MainFrame)
     uiScale = new("UIScale", { Scale = 1 }, MainFrame)
 
-    -- borda dupla (como no mockup)
-    local doubleBorder = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(4, 4), Size = UDim2.new(1, -8, 1, -8),
-    }, MainFrame)
-    stroke(doubleBorder, "border")
+    local SIDE_W = 190
 
-    local root = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(12, 12), Size = UDim2.new(1, -24, 1, -24),
-    }, MainFrame)
+    -- barra lateral
+    local side = new("Frame", { BorderSizePixel = 0, Size = UDim2.new(0, SIDE_W, 1, 0) }, MainFrame)
+    bind(side, "BackgroundColor3", "sidebar")
+    new("UICorner", { CornerRadius = UDim.new(0, 8) }, side)
+    table.insert(opacityTargets, side)
+    local sideCover = new("Frame", { BorderSizePixel = 0, Position = UDim2.new(1, -10, 0, 0), Size = UDim2.new(0, 10, 1, 0) }, side)
+    bind(sideCover, "BackgroundColor3", "sidebar")
+    table.insert(opacityTargets, sideCover)
+    local sideLine = new("Frame", { BorderSizePixel = 0, Position = UDim2.fromOffset(SIDE_W, 0), Size = UDim2.new(0, 1, 1, 0) }, MainFrame)
+    bind(sideLine, "BackgroundColor3", "line")
 
-    makeRgbBar(root, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 2))
-
-    -- cabecalho
-    local header = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(0, 2), Size = UDim2.new(1, 0, 0, 58),
-    }, root)
-    local headerLine = new("Frame", {
-        BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 1),
-    }, header)
-    bind(headerLine, "BackgroundColor3", "line")
-
+    -- marca
     local brand = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(8, 0), Size = UDim2.new(0.7, 0, 1, 0),
-    }, header)
+        BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -18, 0, 62),
+    }, side)
     new("UIListLayout", {
         FillDirection = Enum.FillDirection.Horizontal,
         VerticalAlignment = Enum.VerticalAlignment.Center,
         SortOrder = Enum.SortOrder.LayoutOrder,
     }, brand)
-    local brandA = text(brand, "MovementSense", { bold = true, size = 19, sizeU = UDim2.fromOffset(0, 26) })
+    local brandA = text(brand, "MovementSense", { bold = true, size = 18, sizeU = UDim2.fromOffset(0, 26) })
     brandA.AutomaticSize = Enum.AutomaticSize.X
     brandA.LayoutOrder = 1
-    local brandB = text(brand, ".lol", { bold = true, size = 19, color = "accent", sizeU = UDim2.fromOffset(0, 26) })
+    local brandB = text(brand, ".lol", { bold = true, size = 18, color = "accent", sizeU = UDim2.fromOffset(0, 26) })
     brandB.AutomaticSize = Enum.AutomaticSize.X
     brandB.LayoutOrder = 2
+    makeDraggable(MainFrame, brand)
 
-    local versionLabel = text(header, VERSION, {
-        size = 12, color = "muted", align = Enum.TextXAlignment.Right,
-        sizeU = UDim2.fromOffset(80, 16),
+    -- lista de abas (com secoes)
+    sidebar = new("Frame", {
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(10, 66), Size = UDim2.new(1, -20, 1, -140),
+    }, side)
+    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, sidebar)
+
+    -- cartao do jogador (parte de baixo)
+    local card = new("Frame", {
+        BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 8, 1, -8), Size = UDim2.new(1, -16, 0, 50),
+    }, side)
+    bind(card, "BackgroundColor3", "bg")
+    new("UICorner", { CornerRadius = UDim.new(0, 8) }, card)
+    local avatar = new("ImageLabel", {
+        BorderSizePixel = 0, Position = UDim2.fromOffset(8, 8), Size = UDim2.fromOffset(34, 34), Image = "",
+    }, card)
+    bind(avatar, "BackgroundColor3", "panel")
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, avatar)
+    task.spawn(function()
+        local ok, img = pcall(function()
+            return Players:GetUserThumbnailAsync(LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+        end)
+        if ok and img and avatar.Parent then avatar.Image = img end
+    end)
+    text(card, LocalPlayer.Name, { bold = true, size = 12, pos = UDim2.fromOffset(50, 8), sizeU = UDim2.new(1, -56, 0, 16) })
+    PingLabel = text(card, "Ping -- ms", { size = 11, color = "muted", pos = UDim2.fromOffset(50, 26), sizeU = UDim2.new(1, -56, 0, 14) })
+
+    -- barra de cima
+    local top = new("Frame", {
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(SIDE_W + 1, 0), Size = UDim2.new(1, -(SIDE_W + 1), 0, 52),
+    }, MainFrame)
+    local topLine = new("Frame", { BorderSizePixel = 0, Position = UDim2.fromOffset(0, 51), Size = UDim2.new(1, 0, 0, 1) }, top)
+    bind(topLine, "BackgroundColor3", "line")
+    headingLabel = text(top, "Movement", { bold = true, size = 16, pos = UDim2.fromOffset(20, 0), sizeU = UDim2.new(0.5, 0, 1, 0) })
+    local versionLabel = text(top, VERSION, {
+        size = 12, color = "muted", align = Enum.TextXAlignment.Right, sizeU = UDim2.fromOffset(50, 16),
     })
     versionLabel.AnchorPoint = Vector2.new(1, 0.5)
-    versionLabel.Position = UDim2.new(1, -8, 0.5, 0)
-    makeDraggable(MainFrame, header)
-
-    -- corpo
-    local body = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(0, 60), Size = UDim2.new(1, 0, 1, -98),
-    }, root)
-
-    sidebar = new("Frame", {
-        BorderSizePixel = 0, Position = UDim2.fromOffset(0, 16), Size = UDim2.new(0, 60, 1, -32),
-    }, body)
-    bind(sidebar, "BackgroundColor3", "sidebar")
-    stroke(sidebar, "sidebarBorder")
-    table.insert(opacityTargets, sidebar)
-    new("UIPadding", {
-        PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4),
-        PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4),
-    }, sidebar)
-    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
-
-    local content = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(72, 16), Size = UDim2.new(1, -72, 1, -32),
-    }, body)
-
-    -- titulo da aba + "Active"
-    local headingRow = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 24),
-    }, content)
-    headingLabel = text(headingRow, "Movement", { bold = true, pos = UDim2.fromOffset(2, 0), sizeU = UDim2.new(0.6, 0, 1, 0) })
-    local activeBox = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(80, 24),
-    }, headingRow)
-    dot(activeBox, "accent", UDim2.new(0, 4, 0.5, 0))
-    text(activeBox, "Active", { color = "accent", pos = UDim2.fromOffset(16, 0), sizeU = UDim2.new(1, -16, 1, 0) })
-
-    panelsHolder = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36),
-    }, content)
-
-    -- rodape
-    local footer = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 38),
-    }, root)
-    local footerLine = new("Frame", { BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1) }, footer)
-    bind(footerLine, "BackgroundColor3", "line")
-    dot(footer, "accent", UDim2.new(0, 6, 0.5, 0))
-    text(footer, "MovementSense.lol", { size = 12, color = "muted", pos = UDim2.fromOffset(20, 0), sizeU = UDim2.new(0.6, 0, 1, 0) })
-    FpsLabel = text(footer, "-- FPS", {
-        size = 12, color = "accent", align = Enum.TextXAlignment.Right,
-        sizeU = UDim2.fromOffset(120, 16),
+    versionLabel.Position = UDim2.new(1, -20, 0.5, 0)
+    FpsLabel = text(top, "-- FPS", {
+        bold = true, size = 12, color = "accent", align = Enum.TextXAlignment.Right, sizeU = UDim2.fromOffset(90, 16),
     })
     FpsLabel.AnchorPoint = Vector2.new(1, 0.5)
-    FpsLabel.Position = UDim2.new(1, -30, 0.5, 0)
+    FpsLabel.Position = UDim2.new(1, -76, 0.5, 0)
+    makeDraggable(MainFrame, top)
+
+    -- area das paginas
+    local content = new("Frame", {
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(SIDE_W + 17, 66), Size = UDim2.new(1, -(SIDE_W + 33), 1, -82),
+    }, MainFrame)
+    panelsHolder = new("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, content)
 
     -- alca de redimensionar (canto inferior direito, desenhada com linhas)
     resizeHandle = new("TextButton", {
@@ -805,6 +811,7 @@ local onChange = {}
 local updateHotkeys
 local setToggle
 local uiRefs = {}
+local avatarFx = {} -- limpeza do Copy Avatar (avatarFx.remove)
 local cursorPreview -- ImageLabel da aba SET (a imagem entra quando a seta carrega)
 local cursorStatus  -- rotulo da aba INFO
 
@@ -820,6 +827,7 @@ local function makePanel(parent, isLeft, title)
         Size = UDim2.new(0.5, -5, 1, 0),
     }, parent)
     bind(p, "BackgroundColor3", "panel")
+    new("UICorner", { CornerRadius = UDim.new(0, 6) }, p)
     stroke(p, "panelBorder")
     table.insert(opacityTargets, p)
     new("UIPadding", {
@@ -847,15 +855,20 @@ end
 local function toggleRow(list, str, key)
     local row = new("TextButton", {
         BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = "",
-        Size = UDim2.new(1, 0, 0, 20),
+        Size = UDim2.new(1, 0, 0, 26),
     })
+    text(row, str, { pos = UDim2.fromOffset(2, 0), sizeU = UDim2.new(1, -50, 1, 0) })
     local box = new("Frame", {
-        BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 2, 0.5, 0), Size = UDim2.fromOffset(11, 11),
+        BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(36, 19),
     }, row)
-    stroke(box, "boxBorder")
-    text(row, str, { pos = UDim2.fromOffset(24, 0), sizeU = UDim2.new(1, -24, 1, 0) })
-    toggles[key] = { box = box }
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, box)
+    local circle = new("Frame", {
+        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(235, 235, 235),
+        Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(13, 13),
+    }, box)
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, circle)
+    toggles[key] = { box = box, circle = circle }
     row.MouseButton1Click:Connect(function() setToggle(key, not State[key]) end)
     addRow(list, row)
 end
@@ -906,7 +919,7 @@ local function keyRow(list, key, desc)
     addRow(list, row)
 end
 
-local function createSlider(list, min, max, getValue, onValue)
+local function createSlider(list, min, max, getValue, onValue, suffix)
     local holder = new("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 40) })
     local hit = new("TextButton", {
         BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = "",
@@ -935,7 +948,7 @@ local function createSlider(list, min, max, getValue, onValue)
         local a = (v - min) / (max - min)
         fill.Size = UDim2.new(a, 0, 1, 0)
         thumb.Position = UDim2.new(a, 0, 0.5, 0)
-        valueLbl.Text = v .. "%"
+        valueLbl.Text = v .. (suffix or "%")
     end
     local function setAlpha(a)
         local v = math.clamp(math.floor(min + math.clamp(a, 0, 1) * (max - min) + 0.5), min, max)
@@ -1001,11 +1014,6 @@ local function applyOpacity()
     for _, o in ipairs(opacityTargets) do o.BackgroundTransparency = t end
 end
 
-local function applyCompact()
-    local pad = UDim.new(0, State.Compact and 5 or 12)
-    for _, l in ipairs(rowLayouts) do l.Padding = pad end
-end
-
 local function cursorTint()
     if Settings.cursorStyle == 2 then return palette.accent end
     if Settings.cursorStyle == 3 then return Color3.fromRGB(70, 70, 70) end
@@ -1021,18 +1029,27 @@ table.insert(paletteHooks, applyCursorStyle)
 
 local function refreshToggle(key)
     local t = toggles[key]
-    if t then t.box.BackgroundColor3 = State[key] and palette.accent or palette.box end
+    if t then
+        t.box.BackgroundColor3 = State[key] and palette.accent or palette.box
+        t.circle.Position = UDim2.fromOffset(State[key] and 20 or 3, 3)
+    end
 end
 table.insert(paletteHooks, function()
     for key in pairs(toggles) do refreshToggle(key) end
 end)
 
+local function applyFpsCap(v)
+    v = math.clamp(math.floor(v + 0.5), FPS_MIN, FPS_MAX)
+    Settings.fps = v
+    if setfpscap then pcall(setfpscap, v) end
+    return v
+end
+
 local function resetSettings()
+    applyFpsCap(FPS_DEFAULT)
     Settings.theme, Settings.scale, Settings.opacity = 1, 100, 100
     Settings.accent, Settings.cursorStyle = 1, 1
     setToggle("Watermark", true)
-    setToggle("CustomCursor", true)
-    setToggle("Compact", false)
     setToggle("Resizable", true)
     uiScale.Scale = 1
     applyOpacity()
@@ -1053,8 +1070,8 @@ local function buildPage(leftTitle, rightTitle)
 end
 
 local TABS = {
-    { "✥", "Movement" }, { "◎", "Visuals" }, { "☼", "World" },
-    { "⚙", "Settings" }, { "♙", "Avatar" }, { "▣", "Info" },
+    { "Main", "Movement" }, { "Visuals", "Visuals" }, { "Miscellaneous", "World" },
+    { "Miscellaneous", "Settings" }, { "Miscellaneous", "Information" },
 }
 
 -- 1. MOVE
@@ -1073,13 +1090,15 @@ end
 
 -- 2. ESP
 do
-    local left, right = buildPage("ESP", "Legend")
+    local left, right = buildPage("ESP", "Avatar")
     toggleRow(left, "ESP Players", "Players")
     toggleRow(left, "ESP Bots", "Bots")
-    labelRow(right, "Players", { raw = Color3.fromRGB(80, 220, 255) })
-    labelRow(right, "Bots", { raw = Color3.fromRGB(255, 80, 80) })
-    hrRow(right)
-    noteRow(right, "Shows name and distance in meters.")
+    labelRow(left, "Players", { raw = Color3.fromRGB(80, 220, 255) })
+    labelRow(left, "Bots", { raw = Color3.fromRGB(255, 80, 80) })
+    noteRow(left, "Shows name and distance in meters.")
+    toggleRow(right, "Headless", "Headless")
+    toggleRow(right, "Korblox", "Korblox")
+    noteRow(right, "Visual only. Only you can see these changes.")
 end
 
 -- 3. WORLD
@@ -1087,6 +1106,28 @@ do
     local left, right = buildPage("Performance", "Misc")
     toggleRow(left, "Fix Lag / Light Boost", "LightBoost")
     noteRow(left, "Lowers shadows, textures and particles. Everything is restored when turned off.")
+    hrRow(left)
+    labelRow(left, "FPS cap")
+    uiRefs.fps = createSlider(left, FPS_MIN, FPS_MAX, function() return Settings.fps end, function(v)
+        applyFpsCap(v)
+    end, " FPS")
+    local presetRow = new("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 26) })
+    local n = #FPS_PRESETS
+    for i, value in ipairs(FPS_PRESETS) do
+        local b = new("TextButton", {
+            BorderSizePixel = 0, AutoButtonColor = false, Font = FONT, TextSize = 11, Text = tostring(value),
+            Position = UDim2.new((i - 1) / n, i > 1 and 2 or 0, 0, 0), Size = UDim2.new(1 / n, -2, 1, 0),
+        }, presetRow)
+        bind(b, "BackgroundColor3", "field")
+        bind(b, "TextColor3", "text")
+        stroke(b, "fieldBorder")
+        b.MouseButton1Click:Connect(function()
+            applyFpsCap(value)
+            if uiRefs.fps then uiRefs.fps() end
+        end)
+    end
+    addRow(left, presetRow)
+    noteRow(left, setfpscap and "Changes the game's FPS limit (30 to 1000)." or "This executor has no setfpscap: the FPS cap cannot be changed.")
     toggleRow(right, "Anti-AFK", "AntiAFK")
     noteRow(right, "Prevents the idle kick.")
 end
@@ -1095,8 +1136,6 @@ end
 do
     local left, right = buildPage("General", "Customization")
     toggleRow(left, "Watermark", "Watermark")
-    toggleRow(left, "Custom cursor", "CustomCursor")
-    toggleRow(left, "Compact mode", "Compact")
     toggleRow(left, "Resizable menu", "Resizable")
     hrRow(left)
     labelRow(left, "Interface theme")
@@ -1139,39 +1178,7 @@ do
         Settings.opacity = v
         applyOpacity()
     end)
-    hrRow(right)
-    labelRow(right, "Cursor style")
-    do
-        local row = new("TextButton", {
-            BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = "",
-            Size = UDim2.new(1, 0, 0, 28),
-        })
-        cursorPreview = new("ImageLabel", {
-            BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(18, 24),
-        }, row)
-        local name = text(row, "", { pos = UDim2.fromOffset(28, 0), sizeU = UDim2.new(1, -28, 1, 0) })
-        local function render()
-            name.Text = CURSOR_STYLES[Settings.cursorStyle] .. "  (click)"
-            applyCursorStyle()
-        end
-        row.MouseButton1Click:Connect(function()
-            Settings.cursorStyle = Settings.cursorStyle % #CURSOR_STYLES + 1
-            render()
-        end)
-        uiRefs.cursor = render
-        render()
-        addRow(right, row)
-    end
     createButton(right, "Reset settings", resetSettings)
-end
-
--- 5. AVATAR
-do
-    local left, right = buildPage("Avatar", "Info")
-    toggleRow(left, "Headless", "Headless")
-    toggleRow(left, "Korblox", "Korblox")
-    noteRow(right, "Visual only. Only you can see these changes.")
 end
 
 -- 6. INFO
@@ -1193,7 +1200,6 @@ do
     feature("writefile", writefile ~= nil)
     feature("getcustomasset", (getcustomasset or getsynasset) ~= nil)
     feature("gethui", gethui ~= nil)
-    cursorStatus = kvRow(right, "cursor image", "...", "muted")
 end
 
 ------------------------------------------------------------------
@@ -1207,10 +1213,7 @@ local function refreshTabs()
         local on = i == activeTab
         t.btn.BackgroundTransparency = on and 0 or 1
         t.btn.BackgroundColor3 = palette.tabActive
-        t.glyph.TextColor3 = on and palette.text or palette.muted
-        t.caption.TextColor3 = on and palette.text or palette.muted
-        t.under.BackgroundColor3 = palette.accent
-        t.under.Visible = on
+        t.btn.TextColor3 = on and palette.accent or palette.muted
     end
 end
 table.insert(paletteHooks, refreshTabs)
@@ -1222,29 +1225,29 @@ local function selectTab(i)
     refreshTabs()
 end
 
+local tabOrder, lastGroup = 0, nil
 for i, info in ipairs(TABS) do
+    if info[1] ~= lastGroup then
+        lastGroup = info[1]
+        tabOrder = tabOrder + 1
+        local header = text(sidebar, "  " .. info[1], { size = 11, color = "muted", sizeU = UDim2.new(1, 0, 0, 26) })
+        header.LayoutOrder = tabOrder
+    end
+    tabOrder = tabOrder + 1
     local btn = new("TextButton", {
-        BorderSizePixel = 0, AutoButtonColor = false, Text = "", LayoutOrder = i,
-        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 46),
+        BorderSizePixel = 0, AutoButtonColor = false, LayoutOrder = tabOrder, Font = FONT, TextSize = 13,
+        Text = info[2], TextXAlignment = Enum.TextXAlignment.Left,
+        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 36),
     }, sidebar)
-    local glyph = new("TextLabel", {
-        BackgroundTransparency = 1, BorderSizePixel = 0, Font = FONT, TextSize = 20, Text = info[1],
-        Position = UDim2.fromOffset(0, 4), Size = UDim2.new(1, 0, 0, 24),
-    }, btn)
-    local caption = new("TextLabel", {
-        BackgroundTransparency = 1, BorderSizePixel = 0, Font = FONT_BOLD, TextSize = 9, Text = TAB_NAMES[i],
-        Position = UDim2.fromOffset(0, 29), Size = UDim2.new(1, 0, 0, 12),
-    }, btn)
-    local under = new("Frame", {
-        BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 2),
-    }, btn)
-    tabButtons[i] = { btn = btn, glyph = glyph, caption = caption, under = under }
+    new("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 36) }, btn)
+    local icon = dot(btn, "accent", UDim2.new(0, -22, 0.5, 0))
+    tabButtons[i] = { btn = btn }
     btn.MouseEnter:Connect(function()
         if i ~= activeTab then
             btn.BackgroundTransparency = 0
             btn.BackgroundColor3 = palette.tabHover
-            glyph.TextColor3 = palette.text
+            btn.TextColor3 = palette.text
         end
     end)
     btn.MouseLeave:Connect(refreshTabs)
@@ -1252,21 +1255,51 @@ for i, info in ipairs(TABS) do
 end
 
 ------------------------------------------------------------------
--- GUI: watermark (arrastavel)
+-- GUI: watermark e hotkeys (estilo novo, arrastaveis)
 ------------------------------------------------------------------
-local wmFrame, wmLabel, lastFps, refreshWatermark
+local wmFrame, wmLabel, lastFps, refreshWatermark, hkFrame
 
+-- linha de destaque animada no topo dos overlays
+local function accentLine(frame)
+    local line = new("Frame", {
+        BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1),
+        Position = UDim2.fromOffset(5, 0), Size = UDim2.new(1, -10, 0, 2),
+    }, frame)
+    local grad = new("UIGradient", { Offset = Vector2.new(-0.45, 0) }, line)
+    local function paint()
+        local a = palette.accent
+        local dark = Color3.new(a.R * 0.35, a.G * 0.35, a.B * 0.35)
+        grad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, dark), ColorSequenceKeypoint.new(0.5, a), ColorSequenceKeypoint.new(1, dark),
+        })
+    end
+    paint()
+    table.insert(paletteHooks, paint)
+    local tw = TweenService:Create(grad,
+        TweenInfo.new(1.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+        { Offset = Vector2.new(0.45, 0) })
+    table.insert(rgbTweens, tw)
+    tw:Play()
+end
+
+local function overlayStyle(frame)
+    new("UICorner", { CornerRadius = UDim.new(0, 5) }, frame)
+    stroke(frame, "border")
+    accentLine(frame)
+end
+
+-- Watermark
 do
     wmFrame = new("Frame", {
         Name = "Watermark", BorderSizePixel = 0, Active = true, AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -15, 0, 15), Size = UDim2.fromOffset(330, 28),
+        Position = UDim2.new(1, -15, 0, 15), Size = UDim2.fromOffset(300, 34),
     }, ScreenGui)
     bind(wmFrame, "BackgroundColor3", "bg")
-    stroke(wmFrame, "panelBorder")
-    makeRgbBar(wmFrame, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 2))
+    overlayStyle(wmFrame)
     wmLabel = new("TextLabel", {
-        BackgroundTransparency = 1, BorderSizePixel = 0, Font = FONT, TextSize = 13, RichText = true,
-        Size = UDim2.fromScale(1, 1), Text = "",
+        BackgroundTransparency = 1, BorderSizePixel = 0, Font = FONT, TextSize = 12, RichText = true,
+        Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0), Text = "",
+        TextXAlignment = Enum.TextXAlignment.Center,
     }, wmFrame)
     bind(wmLabel, "TextColor3", "text")
     makeDraggable(wmFrame, wmFrame)
@@ -1275,68 +1308,63 @@ do
     pcall(function() pingStat = Stats.Network.ServerStatsItem["Data Ping"] end)
     lastFps = 0
     function refreshWatermark()
-        if not State.Watermark then return end
         local ping = 0
         if pingStat then
             pcall(function() ping = math.round(pingStat:GetValue()) end)
         end
-        wmLabel.Text = string.format(
-            '<font color="%s">%s</font> | %d fps | %d ms | %s',
-            accentHex(), LocalPlayer.Name, lastFps, ping, os.date("%H:%M")
-        )
-        wmFrame.Size = UDim2.fromOffset(math.max(200, wmLabel.TextBounds.X + 24), 28)
+        if PingLabel then PingLabel.Text = "Ping " .. ping .. " ms" end
+        if not State.Watermark then return end
+        local acc = accentHex()
+        local sep = '  <font color="#444444">|</font>  '
+        wmLabel.Text = '<b>MovementSense<font color="' .. acc .. '">.lol</font></b>' .. sep
+            .. '<font color="' .. acc .. '">' .. LocalPlayer.Name .. '</font>' .. sep
+            .. lastFps .. ' FPS' .. sep .. ping .. ' ms' .. sep .. os.date("%H:%M")
+        wmFrame.Size = UDim2.fromOffset(math.max(280, wmLabel.TextBounds.X + 24), 34)
     end
     table.insert(paletteHooks, refreshWatermark)
     refreshWatermark()
 end
 
-------------------------------------------------------------------
--- GUI: overlay de hotkeys (arrastavel)
-------------------------------------------------------------------
+-- Hotkeys ("Keybinds")
 do
-    local hotkeys = new("Frame", {
+    local ROWS = {
+        { "Menu", "B" }, { "Speed", "X", "Speed" }, { "Fly", "E", "Fly" },
+        { "Watermark", "F6" }, { "Hotkeys", "F7" },
+    }
+    hkFrame = new("Frame", {
         Name = "Hotkeys", BorderSizePixel = 0, Active = true,
-        Position = UDim2.fromOffset(20, 180), Size = UDim2.fromOffset(195, 54),
+        Position = UDim2.new(0, 15, 0.45, 0), Size = UDim2.fromOffset(240, 44 + #ROWS * 28),
     }, ScreenGui)
-    bind(hotkeys, "BackgroundColor3", "bg")
-    stroke(hotkeys, "panelBorder")
-    makeRgbBar(hotkeys, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 2))
-    text(hotkeys, "hotkeys", { align = Enum.TextXAlignment.Center, pos = UDim2.fromOffset(0, 5), sizeU = UDim2.new(1, 0, 0, 20) })
-    local hotLine = new("Frame", {
-        BorderSizePixel = 0, Position = UDim2.fromOffset(5, 26), Size = UDim2.new(1, -10, 0, 1),
-    }, hotkeys)
-    bind(hotLine, "BackgroundColor3", "line")
-    makeDraggable(hotkeys, hotkeys)
+    bind(hkFrame, "BackgroundColor3", "bg")
+    overlayStyle(hkFrame)
+    text(hkFrame, "Keybinds", { bold = true, size = 14, pos = UDim2.fromOffset(12, 0), sizeU = UDim2.new(1, -24, 0, 35) })
+    text(hkFrame, "...", { bold = true, size = 16, color = "muted", align = Enum.TextXAlignment.Right, sizeU = UDim2.new(1, -12, 0, 35) })
+    local hkLine = new("Frame", { BorderSizePixel = 0, Position = UDim2.fromOffset(10, 35), Size = UDim2.new(1, -20, 0, 1) }, hkFrame)
+    bind(hkLine, "BackgroundColor3", "line")
+    local list = new("Frame", {
+        BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(10, 42), Size = UDim2.new(1, -20, 1, -48),
+    }, hkFrame)
+    new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, list)
 
-    local hotItems = { { "Speed Hack", "Speed" }, { "Fly", "Fly" } }
-    local hotEntries = {}
-    for i, item in ipairs(hotItems) do
-        local line = new("Frame", {
-            BackgroundTransparency = 1, BorderSizePixel = 0,
-            Position = UDim2.fromOffset(5, 30), Size = UDim2.new(1, -10, 0, 20),
-        }, hotkeys)
-        text(line, item[1], { pos = UDim2.fromOffset(3, 0), sizeU = UDim2.fromOffset(100, 20) })
-        text(line, "[toggled]", { color = "accent", pos = UDim2.fromOffset(105, 0), sizeU = UDim2.fromOffset(77, 20) })
-        hotEntries[i] = line
+    local names = {}
+    for i, r in ipairs(ROWS) do
+        local row = new("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24) }, list)
+        names[i] = text(row, r[1], { size = 12, sizeU = UDim2.new(1, -105, 1, 0) })
+        local chip = new("Frame", { BorderSizePixel = 0, Position = UDim2.new(1, -100, 0, 2), Size = UDim2.fromOffset(35, 20) }, row)
+        bind(chip, "BackgroundColor3", "panel")
+        new("UICorner", { CornerRadius = UDim.new(0, 4) }, chip)
+        text(chip, r[2], { bold = true, size = 11, color = "accent", align = Enum.TextXAlignment.Center })
+        text(row, "Toggle", { size = 11, color = "muted", align = Enum.TextXAlignment.Right, pos = UDim2.new(1, -60, 0, 0), sizeU = UDim2.fromOffset(60, 24) })
     end
-    local hotEmpty = text(hotkeys, "No active hotkeys", {
-        color = "muted", align = Enum.TextXAlignment.Center,
-        pos = UDim2.fromOffset(0, 30), sizeU = UDim2.new(1, 0, 0, 20),
-    })
+    makeDraggable(hkFrame, hkFrame)
 
+    -- funcoes ligadas ficam com o nome na cor de destaque
     function updateHotkeys()
-        local count = 0
-        for i, line in ipairs(hotEntries) do
-            local on = State[hotItems[i][2]]
-            line.Visible = on
-            if on then
-                line.Position = UDim2.fromOffset(5, 30 + count * 20)
-                count = count + 1
-            end
+        for i, r in ipairs(ROWS) do
+            names[i].TextColor3 = (r[3] and State[r[3]]) and palette.accent or palette.text
         end
-        hotEmpty.Visible = count == 0
-        hotkeys.Size = UDim2.fromOffset(195, 34 + math.max(1, count) * 20)
     end
+    table.insert(paletteHooks, updateHotkeys)
 end
 
 ------------------------------------------------------------------
@@ -1356,7 +1384,6 @@ onChange.Watermark = function(on)
     wmFrame.Visible = on
     if on then refreshWatermark() end
 end
-onChange.Compact = applyCompact
 onChange.Resizable = function(on)
     resizeHandle.Visible = on
     if not on and drag and drag.kind == "resize" then drag = nil end
@@ -1364,15 +1391,99 @@ end
 -- (Headless, Korblox, LightBoost e Bots sao ligados mais abaixo, junto das funcoes)
 
 for key in pairs(toggles) do refreshToggle(key) end
-applyCompact()
 applyOpacity()
 applyCursorStyle()
 selectTab(1)
 updateHotkeys()
 
+local mobile = {}
 local function setMenuVisible(visible)
     MainFrame.Visible = visible
     if capture.set then capture.set(visible) end
+    if mobile.refresh then mobile.refresh() end
+end
+
+------------------------------------------------------------------
+-- Botao de menu (arrastavel; clique/toque abre e fecha o menu). Sempre ativo.
+------------------------------------------------------------------
+do
+    local button = new("TextButton", {
+        Name = "MobileToggle", Size = UDim2.fromOffset(58, 58), Position = UDim2.fromOffset(20, 80),
+        BorderSizePixel = 0, AutoButtonColor = false, Text = "", ZIndex = 50, Active = true,
+    }, ScreenGui)
+    bind(button, "BackgroundColor3", "panel")
+    new("UICorner", { CornerRadius = UDim.new(0, 10) }, button)
+    stroke(button, "border")
+    local function lbl(str, y, h, size, key, font)
+        local l = new("TextLabel", {
+            BackgroundTransparency = 1, Text = str, TextSize = size, Font = font or FONT,
+            Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, h), ZIndex = 51,
+        }, button)
+        bind(l, "TextColor3", key)
+        return l
+    end
+    lbl("• • •", 3, 10, 10, "muted")
+    lbl("MS", 12, 30, 24, "accent", FONT_BOLD)
+    local label = lbl("MENU", 43, 12, 9, "text")
+
+    local bar = new("Frame", {
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+        Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 0, 2), ZIndex = 52,
+    }, button)
+    local grad = new("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, RGB_COLORS[1]),
+            ColorSequenceKeypoint.new(0.5, RGB_COLORS[2]),
+            ColorSequenceKeypoint.new(1, RGB_COLORS[3]),
+        }),
+    }, bar)
+    local tw = TweenService:Create(grad, TweenInfo.new(3, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+        { Rotation = 360 })
+    table.insert(rgbTweens, tw)
+    tw:Play()
+
+    function mobile.refresh()
+        pcall(function() label.Text = MainFrame.Visible and "CLOSE" or "MENU" end)
+    end
+    mobile.refresh()
+
+    local dragging, moved, activeInput, startPos, startOff = false, false, nil, nil, nil
+    button.InputBegan:Connect(function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1 then
+            dragging, moved, activeInput = true, false, input
+            startPos = Vector2.new(input.Position.X, input.Position.Y)
+            startOff = Vector2.new(button.Position.X.Offset, button.Position.Y.Offset)
+        end
+    end)
+    track(UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        local t = input.UserInputType
+        if t == Enum.UserInputType.Touch then
+            if input ~= activeInput then return end
+        elseif t ~= Enum.UserInputType.MouseMovement then
+            return
+        end
+        local delta = Vector2.new(input.Position.X, input.Position.Y) - startPos
+        if delta.Magnitude > 6 then moved = true end
+        if moved then
+            local screen = ScreenGui.AbsoluteSize
+            button.Position = UDim2.fromOffset(
+                math.clamp(startOff.X + delta.X, 0, math.max(0, screen.X - 58)),
+                math.clamp(startOff.Y + delta.Y, 0, math.max(0, screen.Y - 58)))
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(input)
+        if not dragging then return end
+        local t = input.UserInputType
+        if t == Enum.UserInputType.Touch then
+            if input ~= activeInput then return end
+        elseif t ~= Enum.UserInputType.MouseButton1 then
+            return
+        end
+        dragging, activeInput = false, nil
+        if not moved then setMenuVisible(not MainFrame.Visible) end
+    end))
 end
 
 
@@ -1521,6 +1632,10 @@ track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
         setToggle("Speed", not State.Speed)
     elseif input.KeyCode == Enum.KeyCode.E then
         setToggle("Fly", not State.Fly)
+    elseif input.KeyCode == Enum.KeyCode.F6 then
+        setToggle("Watermark", not State.Watermark)
+    elseif input.KeyCode == Enum.KeyCode.F7 then
+        if hkFrame then hkFrame.Visible = not hkFrame.Visible end
     end
 end))
 
@@ -1607,12 +1722,11 @@ task.spawn(function()
         capture.cursorImage = cursorImage
         applyCursorStyle()
 
-        local cursorAsset = loadCursorAsset()
+        local cursorAsset = nil -- cursor customizado removido: usa a seta padrao do sistema
         if cursorAsset then
             cursorImage.Image = cursorAsset
             if cursorPreview then cursorPreview.Image = cursorAsset end
         else
-            warn("[MovementSense] sem writefile/getcustomasset: usando a seta padrao do sistema")
         end
 
         -- Botao invisivel com Modal: ajuda a soltar o mouse em jogos que travam o cursor
@@ -1779,6 +1893,8 @@ local function cleanup()
     pcall(function() RunService:UnbindFromRenderStep("MovementSenseCapture") end)
     if capture.set then pcall(capture.set, false) end
     if capture.cleanup then pcall(capture.cleanup) end
+    if mobile.gui then pcall(function() mobile.gui:Destroy() end) end
+    if avatarFx.remove then pcall(avatarFx.remove) end
     ScreenGui:Destroy()
     getgenv().BaconCleanup = nil
 end
