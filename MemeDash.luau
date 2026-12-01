@@ -37,10 +37,12 @@ local State = {
     BtnSpeed = true, BtnFly = true, BtnNoclip = true, BtnJump = true, BtnAutoJump = true,
     -- configuracoes do menu
     Watermark = true, CustomCursor = false, Resizable = true,
+    -- Movement FX (somente visual)
+    MovementFX = true, FXSound = true, FXPoints = true, FXCombo = true,
 }
 
 -- valores ajustaveis pelos sliders
-local Tuning = { speed = SPEED_VALUE, fly = FLY_SPEED, jump = 50, antiRange = 50 }
+local Tuning = { speed = SPEED_VALUE, fly = FLY_SPEED, jump = 50, antiRange = 50, fxVolume = 60, fxDuration = 2 }
 
 local connections = {}
 local function track(conn)
@@ -527,7 +529,7 @@ local ACCENTS = {
 }
 
 
-local Settings = { theme = 1, scale = 100, opacity = 100, accent = 1, cursorStyle = 1, fps = 240 }
+local Settings = { theme = 1, scale = 100, opacity = 100, accent = 1, cursorStyle = 1, fps = 240, fxColor = 1 }
 local FPS_MIN, FPS_MAX, FPS_DEFAULT = 30, 1000, 240
 local FPS_PRESETS = { 60, 144, 240, 360, 500, 1000 }
 
@@ -1047,6 +1049,454 @@ local function resetSettings()
 end
 
 ------------------------------------------------------------------
+-- MOVEMENT FX (somente visual: notificacao + hitsound; nao altera o XP real do jogo)
+-- Detecta movimentos reais por Humanoid.FloorMaterial / GetState, velocidade e Raycast.
+------------------------------------------------------------------
+local FX = {}
+do
+    local Workspace = cloneref(game:GetService("Workspace"))
+    local FX_COLORS = {
+        { "Cyan", Color3.fromRGB(0, 186, 255) },
+        { "Blue", Color3.fromRGB(61, 123, 255) },
+        { "Lime", Color3.fromRGB(164, 207, 40) },
+        { "Magenta", Color3.fromRGB(198, 89, 200) },
+        { "Orange", Color3.fromRGB(240, 150, 40) },
+        { "Red", Color3.fromRGB(230, 70, 70) },
+        { "White", Color3.fromRGB(235, 235, 235) },
+    }
+    FX.colors = FX_COLORS
+    local MOVES = {
+        bhop = { "Bunny Hopping", 50 },
+        backbhop = { "Backwards Bhopping", 100 },
+        landing = { "Perfect Landing", 100 },
+        surf = { "Pixel Surf", 150 },
+        edge = { "Edge Hopping", 200 },
+        objtrimp = { "Object Trimping", 250 },
+        edgetrimp = { "Edge Trimping", 300 },
+        perfect = { "Perfect Movement", 350 },
+    }
+    -- limites de deteccao (studs / segundos)
+    local MIN_HS, BHOP_WINDOW, LAND_FALL = 14, 0.2, 14
+    local EDGE_AHEAD, EDGE_DEPTH, EDGE_MIN_DIST = 2.5, 8, 8
+    local SURF_STEP, SURF_WALL_DIST, SURF_GRACE = 1, 3, 0.4   -- 1 estagio por segundo de Pixel Surf
+    local SURF_DIRS = {}                                      -- 8 direcoes horizontais (a quina de uma parede pode ficar em qualquer lado)
+    for i = 0, 7 do
+        local a = i * math.pi / 4
+        SURF_DIRS[#SURF_DIRS + 1] = Vector3.new(math.cos(a), 0, math.sin(a))
+    end
+    local TRIMP_GAIN, TRIMP_MIN_VY, TRIMP_CONTACT = 14, 30, 3.5
+    local COMBO_RESET, MAX_AIR, RESOLVE_DELAY = 4, 4, 0.12
+    local SKIP = {
+        [Enum.HumanoidStateType.Climbing] = true, [Enum.HumanoidStateType.Swimming] = true,
+        [Enum.HumanoidStateType.Dead] = true, [Enum.HumanoidStateType.Seated] = true,
+        [Enum.HumanoidStateType.PlatformStanding] = true, [Enum.HumanoidStateType.Ragdoll] = true,
+        [Enum.HumanoidStateType.FallingDown] = true, [Enum.HumanoidStateType.Flying] = true,
+    }
+
+    ----------------------------------------------------------------
+    -- Notificacao (um unico objeto reutilizado)
+    ----------------------------------------------------------------
+    local root = new("CanvasGroup", {
+        Name = "MovementFX", BackgroundTransparency = 1, BorderSizePixel = 0,
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.82),
+        Size = UDim2.fromOffset(230, 60), GroupTransparency = 1, Visible = false, ZIndex = 100,
+    }, ScreenGui)
+    local popScale = new("UIScale", { Scale = 1 }, root)
+    local card = new("Frame", {
+        BorderSizePixel = 0, Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
+        ClipsDescendants = true, ZIndex = 100,
+    }, root)
+    bind(card, "BackgroundColor3", "bg")
+    new("UICorner", { CornerRadius = UDim.new(0, 5) }, card)
+    local cardStroke = new("UIStroke", { Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, card)
+    local bar = new("Frame", { BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 2), ZIndex = 101 }, card)
+
+    local function mkLabel(size, bold)
+        return new("TextLabel", {
+            BackgroundTransparency = 1, BorderSizePixel = 0, Font = bold and FONT_BOLD or FONT,
+            TextSize = size, Text = "", Size = UDim2.new(1, 0, 0, size + 4), ZIndex = 101,
+            TextXAlignment = Enum.TextXAlignment.Center,
+        }, card)
+    end
+    local titleL, ptsL, comboL = mkLabel(15, true), mkLabel(13, false), mkLabel(11, true)
+    bind(ptsL, "TextColor3", "text")
+
+    function FX.applyColor()
+        local c = (FX_COLORS[Settings.fxColor] or FX_COLORS[1])[2]
+        cardStroke.Color = c
+        bar.BackgroundColor3 = c
+        titleL.TextColor3 = c
+        comboL.TextColor3 = c
+    end
+
+    local token, tIn, tOut, tPop = 0, nil, nil, nil
+    local function hide(my)
+        if my ~= token then return end
+        if tIn then tIn:Cancel() end
+        tOut = TweenService:Create(root, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0.82, -10),
+        })
+        tOut.Completed:Connect(function(st)
+            if my == token and st == Enum.PlaybackState.Completed then root.Visible = false end
+        end)
+        tOut:Play()
+    end
+
+    function FX.show(name, pts, mult, sub)
+        token = token + 1
+        local my = token
+        titleL.Text = sub and (name .. "  \u{00B7}  " .. sub) or name
+        local y = 9
+        titleL.Position = UDim2.fromOffset(0, y)
+        y = y + 20
+        ptsL.Visible = State.FXPoints
+        if State.FXPoints then
+            ptsL.Text = "+" .. pts .. " XP"
+            ptsL.Position = UDim2.fromOffset(0, y)
+            y = y + 18
+        end
+        local showCombo = State.FXCombo and mult >= 2
+        comboL.Visible = showCombo
+        if showCombo then
+            comboL.Text = "COMBO \u{00D7}" .. mult
+            comboL.Position = UDim2.fromOffset(0, y)
+            y = y + 16
+        end
+        root.Size = UDim2.fromOffset(230, y + 8)
+
+        if tOut then tOut:Cancel() end
+        if tIn then tIn:Cancel() end
+        if tPop then tPop:Cancel() end
+        local wasVisible = root.Visible and root.GroupTransparency < 0.9
+        root.Visible = true
+        if not wasVisible then
+            root.GroupTransparency = 1
+            root.Position = UDim2.new(0.5, 0, 0.82, 14)
+        end
+        popScale.Scale = 1.08
+        tIn = TweenService:Create(root, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+            GroupTransparency = 0, Position = UDim2.fromScale(0.5, 0.82),
+        })
+        tIn:Play()
+        tPop = TweenService:Create(popScale, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+        tPop:Play()
+        task.delay(Tuning.fxDuration, hide, my)
+    end
+
+    ----------------------------------------------------------------
+    -- Hitsound metalico (gerado do zero em WAV, tocado via getcustomasset)
+    ----------------------------------------------------------------
+    local sound = new("Sound", { Name = "MovementFXHit", Volume = 1 }, ScreenGui)
+
+    local function buildWav()
+        local rate, dur = 44100, 0.32
+        local n = math.floor(rate * dur)
+        local parts = table.create(n)
+        local partials = { { 1900, 1.0, 16 }, { 2870, 0.6, 20 }, { 4210, 0.45, 28 }, { 6120, 0.3, 40 }, { 8300, 0.15, 55 } }
+        local twoPi = math.pi * 2
+        for i = 0, n - 1 do
+            local t = i / rate
+            local s = 0
+            for _, p in ipairs(partials) do
+                s = s + p[2] * math.sin(twoPi * p[1] * t) * math.exp(-p[3] * t)
+            end
+            if t < 0.004 then s = s + (math.random() * 2 - 1) * 1.4 * (1 - t / 0.004) end
+            s = s * math.min(1, t / 0.0008) * 0.38
+            parts[i + 1] = string.pack("<i2", math.floor(math.clamp(s, -1, 1) * 32767))
+        end
+        local data = table.concat(parts)
+        local header = string.pack("<c4I4c4c4I4I2I2I4I4I2I2c4I4",
+            "RIFF", 36 + #data, "WAVE", "fmt ", 16, 1, 1, rate, rate * 2, 2, 16, "data", #data)
+        return header .. data
+    end
+
+    sound.SoundId = "rbxasset://sounds/electronicpingshort.wav"   -- reserva ate o WAV ficar pronto
+    task.spawn(function()
+        if not (writefile and isfile and getcustomasset) then return end
+        pcall(function()
+            local dir, file = "MovementSense_assets", "MovementSense_assets/hitsound_v1.wav"
+            if makefolder and isfolder and not isfolder(dir) then makefolder(dir) end
+            if not isfile(file) then writefile(file, buildWav()) end
+            local id = getcustomasset(file)
+            if id and id ~= "" then sound.SoundId = id end
+        end)
+    end)
+
+    function FX.playHit(combo)
+        if not State.FXSound then return end
+        local vol = Tuning.fxVolume / 100
+        if vol <= 0 then return end
+        pcall(function()
+            sound.Volume = vol * 2
+            sound.PlaybackSpeed = 1 + math.min(math.max(combo - 1, 0), 6) * 0.04
+            sound.TimePosition = 0
+            sound:Play()
+        end)
+    end
+
+    ----------------------------------------------------------------
+    -- Pontuacao e combo (so visual)
+    ----------------------------------------------------------------
+    local st = {
+        char = nil, grounded = true, air = nil, pend = nil, lastLandT = -100, chain = 0,
+        gPos = nil, gVX = 0, gVZ = 0, prevHs = 0, ignore = 0,
+        surfT = nil, surfStage = 0, surfMiss = nil, surfCheck = 0,
+        prevVy = 0, trimpT = -100, dbgT = 0, dbgKey = "", surfOn = false, dbgPause = 0,
+        combo = 0, comboT = -100,
+    }
+    local lastType = {}
+    -- depuracao opcional: getgenv().MovementFXDebug = true imprime eventos e animacoes no console
+    local function dbg(...)
+        if getgenv().MovementFXDebug then print("[MovementFX]", ...) end
+    end
+
+    local function award(kind)
+        local now = os.clock()
+        if lastType[kind] and now - lastType[kind] < 0.3 then return end   -- sem duplicar
+        lastType[kind] = now
+        local m = MOVES[kind]
+        dbg("award", kind)
+        local mult = 1
+        if State.FXCombo then
+            if now - st.comboT > COMBO_RESET then st.combo = 0 end
+            st.combo = st.combo + 1
+            mult = st.combo
+        else
+            st.combo = 0
+        end
+        st.comboT = now
+        FX.show(m[1], m[2] * mult, mult, kind == "surf" and "1s" or nil)
+        FX.playHit(mult)
+    end
+
+    -- estagios seguintes do Pixel Surf: atualiza a MESMA notificacao (sem novo combo)
+    local function surfProgress(stage)
+        st.comboT = os.clock()
+        local mult = (State.FXCombo and st.combo >= 1) and st.combo or 1
+        FX.show(MOVES.surf[1], MOVES.surf[2] * stage * mult, mult, stage .. "s")
+        FX.playHit(mult + stage - 1)
+    end
+
+    function FX.preview()
+        FX.show("Perfect Movement", 700, 2)
+        FX.playHit(2)
+    end
+
+    ----------------------------------------------------------------
+    -- Deteccao
+    ----------------------------------------------------------------
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.IgnoreWater = true
+    pcall(function() rayParams.RespectCanCollide = true end)
+
+    local function resetDet()
+        st.grounded, st.air, st.pend, st.chain = true, nil, nil, 0
+        st.lastLandT, st.gPos = -100, nil
+        st.surfT, st.surfStage, st.surfMiss = nil, 0, nil
+    end
+
+    local function resolve(hsNow)
+        local p = st.pend
+        st.pend = nil
+        if not p or p.a.trimp then return end   -- trimp ja pontuou este voo
+        local a = p.a
+        local perfectLand = p.fall >= LAND_FALL and p.preHs >= MIN_HS and hsNow >= p.preHs * 0.8
+        local edgeOk = a.jump and a.edge and p.dist >= EDGE_MIN_DIST
+        if perfectLand and (edgeOk or a.chain >= 2) then
+            award("perfect")
+        elseif perfectLand then
+            award("landing")
+        elseif edgeOk then
+            award("edge")
+        elseif a.bhop then
+            award(a.back and "backbhop" or "bhop")
+        end
+    end
+
+    local function takeoff(now, hum, pos, vel, hs)
+        if st.pend then resolve(hs) end
+        local isJump = hum:GetState() == Enum.HumanoidStateType.Jumping or vel.Y > 18
+        local bhop = isJump and hs >= MIN_HS and (now - st.lastLandT) <= BHOP_WINDOW
+        if bhop then
+            st.chain = st.chain + 1
+        elseif isJump then
+            st.chain = 0
+        end
+        -- bhop "de costas": direcao do movimento oposta a direcao da camera
+        local back = false
+        if bhop then
+            local cam = Workspace.CurrentCamera
+            if cam then
+                local look = cam.CFrame.LookVector
+                local lh = math.sqrt(look.X * look.X + look.Z * look.Z)
+                if lh > 0.2 then
+                    back = (vel.X * look.X + vel.Z * look.Z) / (hs * lh) < -0.5
+                end
+            end
+        end
+        -- saiu de uma beirada (sem chao logo a frente)?
+        local edge = false
+        if hs >= MIN_HS and st.gPos then
+            local dx, dz = st.gVX, st.gVZ
+            local len = math.sqrt(dx * dx + dz * dz)
+            if len > 1 then
+                local origin = st.gPos + Vector3.new(dx / len, 0, dz / len) * EDGE_AHEAD
+                edge = Workspace:Raycast(origin, Vector3.new(0, -EDGE_DEPTH, 0), rayParams) == nil
+            end
+        end
+        st.air = {
+            t0 = now, jump = isJump, bhop = bhop, back = back, chain = st.chain, edge = edge,
+            startPos = pos, peakY = pos.Y, trimp = false,
+        }
+        st.prevHs, st.prevVy = hs, vel.Y
+    end
+
+    local function landed(now, pos)
+        local a = st.air
+        st.air = nil
+        st.lastLandT = now
+        if not a or now - a.t0 > MAX_AIR then return end
+        local dx, dz = pos.X - a.startPos.X, pos.Z - a.startPos.Z
+        st.pend = { t = now, a = a, fall = a.peakY - pos.Y, dist = math.sqrt(dx * dx + dz * dz), preHs = st.prevHs }
+    end
+
+    -- Trimp: impulso vertical inesperado no ar (a velocidade vertical SOBE entre frames)
+    local function checkTrimp(now, root, vel, hs)
+        local a = st.air
+        local kind
+        if a.edge then
+            kind = "edgetrimp"          -- o voo comecou numa beirada
+        else
+            local res = Workspace:Raycast(root.Position,
+                Vector3.new(vel.X / hs, 0, vel.Z / hs) * TRIMP_CONTACT, rayParams)
+            if res then kind = "objtrimp" end   -- ha um objeto colado na direcao do movimento
+        end
+        if not kind then
+            dbg("impulso vertical sem contexto (ignorado)", string.format("vy=%.1f hs=%.1f", vel.Y, hs))
+            return
+        end
+        a.trimp = true
+        st.trimpT = now
+        award(kind)
+    end
+
+    -- Pixel Surf: no ar, colado numa parede vertical (rampas nao contam).
+    -- Pontuacao progressiva: 150 XP por segundo na mesma execucao.
+    local function wallNear(pos)
+        for _, d in ipairs(SURF_DIRS) do
+            local res = Workspace:Raycast(pos, d * SURF_WALL_DIST, rayParams)
+            -- parede = superficie quase vertical (rampas, de normal bem inclinada, ficam de fora)
+            if res and math.abs(res.Normal.Y) < 0.4 then return true end
+        end
+        return false
+    end
+
+    local function checkSurf(now, root, grounded)
+        st.surfCheck = now
+        local on = not grounded and wallNear(root.Position)
+        if on ~= st.surfOn then
+            st.surfOn = on
+            dbg("parede (no ar):", on)
+        end
+        if on then
+            st.surfMiss = nil
+            if not st.surfT then st.surfT, st.surfStage = now, 0 end
+            local stage = math.floor((now - st.surfT) / SURF_STEP)
+            if stage > st.surfStage then
+                st.surfStage = stage
+                if stage == 1 then award("surf") else surfProgress(stage) end
+            end
+        else
+            st.surfMiss = st.surfMiss or now
+            if grounded or now - st.surfMiss > SURF_GRACE then
+                st.surfT, st.surfStage, st.surfMiss = nil, 0, nil   -- fim: reinicia a sequencia
+            end
+        end
+    end
+
+    local function step()
+        local char, hum, root = LocalPlayer.Character, getHum(), getHrp()
+        local now = os.clock()
+        if char ~= st.char then
+            st.char = char
+            resetDet()
+            st.ignore = now + 1.5
+            if char then rayParams.FilterDescendantsInstances = { char } end
+        end
+        if not (hum and root) or hum.Health <= 0 then return end
+        -- so movimentos feitos pelo jogador: pausa com funcoes que automatizam ou alteram a fisica
+        if now < st.ignore or State.Fly or State.FlyFarm or State.Noclip or State.Speed or State.Jump
+            or State.AutoJump or SKIP[hum:GetState()] then
+            if getgenv().MovementFXDebug and now - st.dbgPause > 2 then
+                st.dbgPause = now
+                dbg("pausado | estado:", tostring(hum:GetState()), "| Speed/Jump/AutoJump/Fly/Noclip:",
+                    State.Speed, State.Jump, State.AutoJump, State.Fly or State.FlyFarm, State.Noclip)
+            end
+            resetDet()
+            return
+        end
+        local vel, pos = root.AssemblyLinearVelocity, root.Position
+        local hs = math.sqrt(vel.X * vel.X + vel.Z * vel.Z)
+        local grounded = hum.FloorMaterial ~= Enum.Material.Air
+        if grounded then
+            if st.air then landed(now, pos) end
+            if st.pend and now - st.pend.t >= RESOLVE_DELAY then resolve(hs) end
+            st.gPos, st.gVX, st.gVZ = pos, vel.X, vel.Z
+        else
+            if st.grounded then
+                takeoff(now, hum, pos, vel, hs)
+            elseif st.air then
+                local a = st.air
+                if pos.Y > a.peakY then a.peakY = pos.Y end
+                if not a.trimp and now - a.t0 > 0.06 and now - st.trimpT > 0.5 and hs >= MIN_HS
+                    and vel.Y >= TRIMP_MIN_VY and vel.Y - st.prevVy >= TRIMP_GAIN then
+                    checkTrimp(now, root, vel, hs)
+                end
+                st.prevHs, st.prevVy = hs, vel.Y
+            end
+        end
+        st.grounded = grounded
+        if now - st.surfCheck >= 0.08 then checkSurf(now, root, grounded) end
+
+        if getgenv().MovementFXDebug and now - st.dbgT >= 0.25 then
+            st.dbgT = now
+            local names = { tostring(hum:GetState()) }
+            local an = hum:FindFirstChildOfClass("Animator")
+            if an then
+                for _, tr in ipairs(an:GetPlayingAnimationTracks()) do names[#names + 1] = tr.Name end
+            end
+            local key = table.concat(names, ", ")
+            if key ~= st.dbgKey then
+                st.dbgKey = key
+                dbg("state/anims:", key)
+            end
+        end
+    end
+
+    local conn
+    function FX.setEnabled(on)
+        if on and not conn then
+            resetDet()
+            st.char = nil
+            conn = RunService.Heartbeat:Connect(function() pcall(step) end)
+        elseif not on and conn then
+            conn:Disconnect()
+            conn = nil
+            resetDet()
+            token = token + 1
+            root.Visible = false
+        end
+    end
+    function FX.cleanup()
+        FX.setEnabled(false)
+    end
+    onChange.MovementFX = FX.setEnabled
+    FX.applyColor()
+    if State.MovementFX then FX.setEnabled(true) end
+end
+
+------------------------------------------------------------------
 -- GUI: paginas
 ------------------------------------------------------------------
 local pages = {}
@@ -1099,6 +1549,48 @@ do
     toggleRow(right, "Headless", "Headless")
     toggleRow(right, "Korblox", "Korblox")
     noteRow(right, "Visual only. Only you can see these changes.")
+
+    hrRow(right)
+    labelRow(right, "Movement FX", { bold = true })
+    toggleRow(right, "Movement FX", "MovementFX")
+    toggleRow(right, "Hitsound", "FXSound")
+    toggleRow(right, "Show Points", "FXPoints")
+    toggleRow(right, "Combo System", "FXCombo")
+    labelRow(right, "Hitsound Volume")
+    uiRefs.fxVolume = createSlider(right, 0, 100, function() return Tuning.fxVolume end, function(v)
+        Tuning.fxVolume = v
+    end)
+    labelRow(right, "Notification Color")
+    do
+        local row = new("TextButton", {
+            BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = "",
+            Size = UDim2.new(1, 0, 0, 22),
+        })
+        local sw = new("Frame", {
+            BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(35, 14),
+        }, row)
+        local lbl = text(row, "", { pos = UDim2.fromOffset(43, 0), sizeU = UDim2.new(1, -43, 1, 0) })
+        local function render()
+            local c = FX.colors[Settings.fxColor] or FX.colors[1]
+            sw.BackgroundColor3 = c[2]
+            lbl.Text = c[1] .. "  (click)"
+            FX.applyColor()
+        end
+        row.MouseButton1Click:Connect(function()
+            Settings.fxColor = Settings.fxColor % #FX.colors + 1
+            render()
+        end)
+        uiRefs.fxColor = render
+        render()
+        addRow(right, row)
+    end
+    labelRow(right, "Notification Duration")
+    uiRefs.fxDuration = createSlider(right, 1, 6, function() return Tuning.fxDuration end, function(v)
+        Tuning.fxDuration = v
+    end, "s")
+    createButton(right, "Preview", FX.preview)
+    noteRow(right, "Visual only. Points never change your real XP.")
 end
 
 -- 3. WORLD
@@ -1193,8 +1685,9 @@ do
         "FlyFarm", "Speed", "Fly", "Noclip", "Players", "Bots", "LightBoost", "AntiAFK", "Headless",
         "Korblox", "Jump", "AutoJump", "AntiBot", "Watermark", "Resizable",
         "BtnSpeed", "BtnFly", "BtnNoclip", "BtnJump", "BtnAutoJump",
+        "MovementFX", "FXSound", "FXPoints", "FXCombo",
     }
-    local TUNING_RANGES = { speed = { 16, 500 }, fly = { 20, 300 }, jump = { 10, 300 }, antiRange = { 10, 200 } }
+    local TUNING_RANGES = { speed = { 16, 500 }, fly = { 20, 300 }, jump = { 10, 300 }, antiRange = { 10, 200 }, fxVolume = { 0, 100 }, fxDuration = { 1, 6 } }
 
     local function collectConfig()
         local state, tuning = {}, {}
@@ -1204,7 +1697,7 @@ do
             v = 1, state = state, tuning = tuning,
             settings = {
                 theme = Settings.theme, scale = Settings.scale, opacity = Settings.opacity,
-                accent = Settings.accent, fps = Settings.fps,
+                accent = Settings.accent, fps = Settings.fps, fxColor = Settings.fxColor,
             },
         }
     end
@@ -1229,6 +1722,7 @@ do
             Settings.scale = clampInt(st.scale, 75, 150) or Settings.scale
             Settings.opacity = clampInt(st.opacity, 50, 100) or Settings.opacity
             Settings.accent = clampInt(st.accent, 1, #ACCENTS) or Settings.accent
+            Settings.fxColor = clampInt(st.fxColor, 1, #FX.colors) or Settings.fxColor
             uiScale.Scale = Settings.scale / 100
             applyOpacity()
             applyPalette()
@@ -2188,6 +2682,7 @@ local function cleanup()
     if capture.set then pcall(capture.set, false) end
     if capture.cleanup then pcall(capture.cleanup) end
     if mobile.gui then pcall(function() mobile.gui:Destroy() end) end
+    pcall(FX.cleanup)
     ScreenGui:Destroy()
     getgenv().BaconCleanup = nil
 end
