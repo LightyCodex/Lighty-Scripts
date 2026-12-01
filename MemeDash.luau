@@ -32,10 +32,15 @@ local KORBLOX_COLOR = Color3.fromRGB(50, 50, 50)      -- cinza escuro
 local State = {
     FlyFarm = false, Speed = false, Fly = false, Noclip = false,
     Players = false, Bots = false, LightBoost = false, AntiAFK = false,
-    Headless = false, Korblox = false,
+    Headless = false, Korblox = false, Jump = false, AutoJump = false, AntiBot = false,
+    -- mostrar botao na tela
+    BtnSpeed = true, BtnFly = true, BtnNoclip = true, BtnJump = true, BtnAutoJump = true,
     -- configuracoes do menu
     Watermark = true, CustomCursor = false, Resizable = true,
 }
+
+-- valores ajustaveis pelos sliders
+local Tuning = { speed = SPEED_VALUE, fly = FLY_SPEED, jump = 50, antiRange = 50 }
 
 local connections = {}
 local function track(conn)
@@ -93,9 +98,9 @@ local flyAtt, flyLV, flyAO
 local flyActive = false
 
 local function destroyFly()
-    if flyLV then flyLV:Destroy() flyLV = nil end
-    if flyAO then flyAO:Destroy() flyAO = nil end
-    if flyAtt then flyAtt:Destroy() flyAtt = nil end
+    if flyLV then flyLV:Destroy(); flyLV = nil end
+    if flyAO then flyAO:Destroy(); flyAO = nil end
+    if flyAtt then flyAtt:Destroy(); flyAtt = nil end
     if flyActive then
         local hum = getHum()
         if hum then hum.PlatformStand = false end
@@ -136,8 +141,8 @@ local farmAtt, farmLV
 
 local function destroyFarm()
     farmTargetY = nil
-    if farmLV then farmLV:Destroy() farmLV = nil end
-    if farmAtt then farmAtt:Destroy() farmAtt = nil end
+    if farmLV then farmLV:Destroy(); farmLV = nil end
+    if farmAtt then farmAtt:Destroy(); farmAtt = nil end
 end
 
 local function ensureFarm(hrp)
@@ -182,7 +187,7 @@ end
 local function setLightBoost(on)
     lbToken = lbToken + 1
     local token = lbToken
-    if lbConn then lbConn:Disconnect() lbConn = nil end
+    if lbConn then lbConn:Disconnect(); lbConn = nil end
 
     if on then
         if not lbLighting then
@@ -457,7 +462,6 @@ end
 -- GUI: tema, ajudantes, arrastar/redimensionar
 ------------------------------------------------------------------
 local FONT, FONT_BOLD = Enum.Font.GothamMedium, Enum.Font.GothamBold
-local TAB_NAMES = { "MOVE", "ESP", "WORLD", "SET", "AVATAR", "INFO" }
 
 local THEMES = {
     Neverlose = {
@@ -522,7 +526,6 @@ local ACCENTS = {
     { "White", Color3.fromRGB(235, 235, 235) },
 }
 
-local CURSOR_STYLES = { "Classic white", "Accent", "Dark" }
 
 local Settings = { theme = 1, scale = 100, opacity = 100, accent = 1, cursorStyle = 1, fps = 240 }
 local FPS_MIN, FPS_MAX, FPS_DEFAULT = 30, 1000, 240
@@ -604,29 +607,6 @@ end
 -- Usa um Tween (nenhum custo por frame no script).
 local rgbTweens = {}
 local RGB_COLORS = { Color3.fromRGB(82, 199, 236), Color3.fromRGB(198, 89, 200), Color3.fromRGB(164, 207, 40) }
-local function makeRgbBar(parent, pos, size)
-    local clip = new("Frame", {
-        BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
-        Position = pos, Size = size,
-    }, parent)
-    local strip = new("Frame", {
-        BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1),
-        Size = UDim2.new(2, 0, 1, 0),
-    }, clip)
-    local keys = {}
-    for i = 0, 6 do
-        keys[i + 1] = ColorSequenceKeypoint.new(i / 6, RGB_COLORS[(i % 3) + 1])
-    end
-    new("UIGradient", { Color = ColorSequence.new(keys) }, strip)
-    local tween = TweenService:Create(
-        strip,
-        TweenInfo.new(5, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1),
-        { Position = UDim2.new(-1, 0, 0, 0) }
-    )
-    tween:Play()
-    table.insert(rgbTweens, tween)
-    return clip
-end
 
 -- Arrastar / redimensionar / sliders (um unico par de eventos globais)
 local drag = nil
@@ -643,7 +623,7 @@ local function makeDraggable(target, handle)
 end
 
 -- Estado do Input Capture (a logica fica no fim do script, isolada com pcall)
-local capture = { active = false }
+local capture: any = { active = false }
 
 ------------------------------------------------------------------
 -- GUI: janela principal
@@ -809,11 +789,11 @@ end))
 local toggles = {}
 local onChange = {}
 local updateHotkeys
+local refreshScreenButtons
 local setToggle
 local uiRefs = {}
-local avatarFx = {} -- limpeza do Copy Avatar (avatarFx.remove)
-local cursorPreview -- ImageLabel da aba SET (a imagem entra quando a seta carrega)
-local cursorStatus  -- rotulo da aba INFO
+local cursorPreview = nil
+local cursorStatus = nil
 
 local function addRow(list, inst)
     inst.LayoutOrder = #list:GetChildren()
@@ -912,12 +892,6 @@ local function kvRow(list, key, value, valueKey)
     return v
 end
 
-local function keyRow(list, key, desc)
-    local row = new("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 18) })
-    text(row, key, { bold = true, color = "accent", sizeU = UDim2.fromOffset(30, 18) })
-    text(row, desc, { pos = UDim2.fromOffset(34, 0), sizeU = UDim2.new(1, -34, 1, 0) })
-    addRow(list, row)
-end
 
 local function createSlider(list, min, max, getValue, onValue, suffix)
     local holder = new("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 40) })
@@ -1006,6 +980,21 @@ local function createButton(list, str, onClick)
     return btn
 end
 
+local function createTextBox(list, placeholder)
+    local box = new("TextBox", {
+        BorderSizePixel = 0, Font = FONT, TextSize = 13, Text = "", PlaceholderText = placeholder,
+        ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+        Size = UDim2.new(1, 0, 0, 28),
+    })
+    bind(box, "BackgroundColor3", "field")
+    bind(box, "TextColor3", "text")
+    bind(box, "PlaceholderColor3", "muted")
+    stroke(box, "fieldBorder")
+    new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, box)
+    addRow(list, box)
+    return box
+end
+
 ------------------------------------------------------------------
 -- GUI: configuracoes (aplicar tema, escala, opacidade, cursor...)
 ------------------------------------------------------------------
@@ -1077,13 +1066,26 @@ local TABS = {
 -- 1. MOVE
 do
     local left, right = buildPage("Movement", "Farm")
-    toggleRow(left, "Speed 300 (X)", "Speed")
+    toggleRow(left, "Speed (X)", "Speed")
+    uiRefs.speed = createSlider(left, 16, 500, function() return Tuning.speed end, function(v) Tuning.speed = v end, " speed")
     toggleRow(left, "Fly (E)", "Fly")
+    uiRefs.flySpeed = createSlider(left, 20, 300, function() return Tuning.fly end, function(v) Tuning.fly = v end, " speed")
     toggleRow(left, "Noclip", "Noclip")
+    toggleRow(left, "Jump boost", "Jump")
+    uiRefs.jump = createSlider(left, 10, 300, function() return Tuning.jump end, function(v) Tuning.jump = v end, " height")
+    toggleRow(left, "Auto jump", "AutoJump")
     hrRow(left)
     noteRow(left, "With the menu open, the character controls are paused and the mouse is free.")
     toggleRow(right, "Auto Farm 100m", "FlyFarm")
     noteRow(right, "Holds you at 100 m altitude to farm distance. It does not run together with Fly.")
+    hrRow(right)
+    labelRow(right, "On-screen buttons", { bold = true })
+    toggleRow(right, "Speed button", "BtnSpeed")
+    toggleRow(right, "Fly button", "BtnFly")
+    toggleRow(right, "Noclip button", "BtnNoclip")
+    toggleRow(right, "Jump boost button", "BtnJump")
+    toggleRow(right, "Auto jump button", "BtnAutoJump")
+    noteRow(right, "Tap a button to turn the function on or off. Drag it to move it.")
 end
 
 -- 2. ESP
@@ -1128,6 +1130,10 @@ do
     noteRow(left, setfpscap and "Changes the game's FPS limit (30 to 1000)." or "This executor has no setfpscap: the FPS cap cannot be changed.")
     toggleRow(right, "Anti-AFK", "AntiAFK")
     noteRow(right, "Prevents the idle kick.")
+    hrRow(right)
+    toggleRow(right, "Anti Nextbot", "AntiBot")
+    uiRefs.anti = createSlider(right, 10, 200, function() return Tuning.antiRange end, function(v) Tuning.antiRange = v end, " studs")
+    noteRow(right, "Moves you away when a bot gets closer than this range.")
 end
 
 -- 4. SETTINGS
@@ -1177,6 +1183,182 @@ do
         applyOpacity()
     end)
     createButton(right, "Reset settings", resetSettings)
+
+    -- CONFIGS (criar, salvar, carregar, apagar, exportar e importar) dentro da aba Settings
+    local HttpService = cloneref(game:GetService("HttpService"))
+    local FOLDER = "MovementSense_configs"
+    local hasFS = (writefile and readfile and listfiles and delfile) ~= nil
+
+    local CONFIG_STATE = {
+        "FlyFarm", "Speed", "Fly", "Noclip", "Players", "Bots", "LightBoost", "AntiAFK", "Headless",
+        "Korblox", "Jump", "AutoJump", "AntiBot", "Watermark", "Resizable",
+        "BtnSpeed", "BtnFly", "BtnNoclip", "BtnJump", "BtnAutoJump",
+    }
+    local TUNING_RANGES = { speed = { 16, 500 }, fly = { 20, 300 }, jump = { 10, 300 }, antiRange = { 10, 200 } }
+
+    local function collectConfig()
+        local state, tuning = {}, {}
+        for _, key in ipairs(CONFIG_STATE) do state[key] = State[key] and true or false end
+        for key in pairs(TUNING_RANGES) do tuning[key] = Tuning[key] end
+        return {
+            v = 1, state = state, tuning = tuning,
+            settings = {
+                theme = Settings.theme, scale = Settings.scale, opacity = Settings.opacity,
+                accent = Settings.accent, fps = Settings.fps,
+            },
+        }
+    end
+
+    local function clampInt(v, lo, hi)
+        v = tonumber(v)
+        if not v then return nil end
+        return math.clamp(math.floor(v + 0.5), lo, hi)
+    end
+
+    local function applyConfig(cfg)
+        if type(cfg) ~= "table" then return false, "invalid config" end
+        if type(cfg.tuning) == "table" then
+            for key, range in pairs(TUNING_RANGES) do
+                local v = clampInt(cfg.tuning[key], range[1], range[2])
+                if v then Tuning[key] = v end
+            end
+        end
+        if type(cfg.settings) == "table" then
+            local st = cfg.settings
+            Settings.theme = clampInt(st.theme, 1, #THEME_NAMES) or Settings.theme
+            Settings.scale = clampInt(st.scale, 75, 150) or Settings.scale
+            Settings.opacity = clampInt(st.opacity, 50, 100) or Settings.opacity
+            Settings.accent = clampInt(st.accent, 1, #ACCENTS) or Settings.accent
+            uiScale.Scale = Settings.scale / 100
+            applyOpacity()
+            applyPalette()
+            applyFpsCap(clampInt(st.fps, FPS_MIN, FPS_MAX) or Settings.fps)
+        end
+        if type(cfg.state) == "table" then
+            for _, key in ipairs(CONFIG_STATE) do
+                local v = cfg.state[key]
+                if type(v) == "boolean" and State[key] ~= v then setToggle(key, v) end
+            end
+        end
+        for _, refresh in pairs(uiRefs) do pcall(refresh) end
+        return true
+    end
+
+    local function encode(cfg)
+        local ok, res = pcall(function() return HttpService:JSONEncode(cfg) end)
+        return ok and res or nil
+    end
+    local function decode(str)
+        local ok, res = pcall(function() return HttpService:JSONDecode(str) end)
+        if ok and type(res) == "table" then return res end
+        return nil
+    end
+    local function cleanName(str)
+        str = tostring(str or ""):gsub("[^%w_%-]", "_")
+        return str:sub(1, 24)
+    end
+    local function path(name) return FOLDER .. "/" .. name .. ".json" end
+    local function ensureFolder()
+        if makefolder and isfolder and not isfolder(FOLDER) then pcall(makefolder, FOLDER) end
+    end
+
+    local status
+    local names, sel = { "(none)" }, 1
+    local renderSel
+
+    hrRow(left)
+    labelRow(left, "Configs")
+    noteRow(left, hasFS and "Save your functions and settings and load them later."
+        or "This executor cannot save files. Use Export / Import instead.")
+    local nameBox = createTextBox(left, "Config name")
+    local function selectedName()
+        local n = names[sel]
+        if n and n ~= "(none)" then return n end
+        return nil
+    end
+    local function refreshList(select)
+        table.clear(names)
+        if hasFS then
+            ensureFolder()
+            local ok, files = pcall(listfiles, FOLDER)
+            if ok and type(files) == "table" then
+                for _, f in ipairs(files) do
+                    local n = tostring(f):match("([^/\\]+)%.json$")
+                    if n then table.insert(names, n) end
+                end
+                table.sort(names, function(a, b) return a:lower() < b:lower() end)
+            end
+        end
+        if #names == 0 then names[1] = "(none)" end
+        if select then
+            for i, n in ipairs(names) do if n == select then sel = i end end
+        end
+        sel = math.clamp(sel, 1, #names)
+        if renderSel then renderSel() end
+    end
+
+    createButton(left, "Create / Save", function()
+        if not hasFS then status.Text = "No file support in this executor."; return end
+        local name = cleanName(nameBox.Text)
+        if name == "" then name = selectedName() or "" end
+        if name == "" then status.Text = "Type a config name first."; return end
+        ensureFolder()
+        local json = encode(collectConfig())
+        local ok = json and pcall(writefile, path(name), json)
+        if ok then
+            status.Text = "Saved: " .. name
+            nameBox.Text = ""
+            refreshList(name)
+        else
+            status.Text = "Could not save the config."
+        end
+    end)
+    hrRow(left)
+    labelRow(left, "Saved configs")
+    renderSel = createSelect(left, names, function() return sel end, function(i) sel = i end)
+    createButton(left, "Load", function()
+        local name = selectedName()
+        if not (hasFS and name) then status.Text = "Select a saved config first."; return end
+        local ok, content = pcall(readfile, path(name))
+        local cfg = ok and decode(content)
+        if cfg and applyConfig(cfg) then
+            status.Text = "Loaded: " .. name
+        else
+            status.Text = "Could not load that config."
+        end
+    end)
+    createButton(left, "Delete", function()
+        local name = selectedName()
+        if not (hasFS and name) then status.Text = "Select a saved config first."; return end
+        pcall(delfile, path(name))
+        status.Text = "Deleted: " .. name
+        refreshList()
+    end)
+
+    hrRow(right)
+    labelRow(right, "Import / Export")
+    noteRow(right, "Export copies your current setup. Paste a setup below to import it.")
+    local importBox = createTextBox(right, "Paste a config here")
+    createButton(right, "Export (copy current)", function()
+        local json = encode(collectConfig())
+        if not json then status.Text = "Could not export."; return end
+        if setclipboard and pcall(setclipboard, json) then
+            status.Text = "Copied to the clipboard (" .. #json .. " chars)."
+        else
+            importBox.Text = json
+            status.Text = "No clipboard: the config is in the box above. Copy it from there."
+        end
+    end)
+    createButton(right, "Import (apply pasted)", function()
+        local cfg = decode((importBox.Text:gsub("^%s+", ""):gsub("%s+$", "")))
+        if cfg and applyConfig(cfg) then
+            status.Text = "Imported. Use Create / Save to keep it."
+        else
+            status.Text = "That is not a valid config."
+        end
+    end)
+    status = noteRow(right, "")
+    refreshList()
 end
 
 -- 6. INFO
@@ -1239,7 +1421,7 @@ for i, info in ipairs(TABS) do
     }, sidebar)
     new("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
     new("UIPadding", { PaddingLeft = UDim.new(0, 36) }, btn)
-    local icon = dot(btn, "accent", UDim2.new(0, -22, 0.5, 0))
+    dot(btn, "accent", UDim2.new(0, -22, 0.5, 0))
     tabButtons[i] = { btn = btn }
     btn.MouseEnter:Connect(function()
         if i ~= activeTab then
@@ -1376,6 +1558,7 @@ function setToggle(key, value)
     if value and key == "FlyFarm" and State.Fly then setToggle("Fly", false) end
     if onChange[key] then pcall(onChange[key], value) end
     if updateHotkeys then updateHotkeys() end
+    if refreshScreenButtons then refreshScreenButtons() end
 end
 
 onChange.Watermark = function(on)
@@ -1394,11 +1577,102 @@ applyCursorStyle()
 selectTab(1)
 updateHotkeys()
 
-local mobile = {}
+local mobile: any = {}
 local function setMenuVisible(visible)
     MainFrame.Visible = visible
     if capture.set then capture.set(visible) end
     if mobile.refresh then mobile.refresh() end
+end
+
+------------------------------------------------------------------
+-- Botoes na tela para as funcoes de movimento (liga/desliga, arrastaveis)
+------------------------------------------------------------------
+do
+    local DEFS = {
+        { feature = "Speed", show = "BtnSpeed", label = "SPEED" },
+        { feature = "Fly", show = "BtnFly", label = "FLY" },
+        { feature = "Noclip", show = "BtnNoclip", label = "NOCLIP" },
+        { feature = "Jump", show = "BtnJump", label = "JUMP" },
+        { feature = "AutoJump", show = "BtnAutoJump", label = "AUTO JUMP" },
+    }
+    local SIZE = 56
+    local entries = {}
+    local startX = math.max(0, vp.X - SIZE - 16)
+
+    for i, def in ipairs(DEFS) do
+        local button = new("TextButton", {
+            Name = "ScreenBtn_" .. def.feature, Size = UDim2.fromOffset(SIZE, SIZE),
+            Position = UDim2.fromOffset(startX, 90 + (i - 1) * (SIZE + 8)),
+            BorderSizePixel = 0, AutoButtonColor = false, Text = "", ZIndex = 40, Active = true,
+            Visible = State[def.show],
+        }, ScreenGui)
+        bind(button, "BackgroundColor3", "panel")
+        new("UICorner", { CornerRadius = UDim.new(0, 10) }, button)
+        local st = stroke(button, "border")
+        local name = new("TextLabel", {
+            BackgroundTransparency = 1, Font = FONT_BOLD, TextSize = 11, Text = def.label,
+            Position = UDim2.fromOffset(0, 14), Size = UDim2.new(1, 0, 0, 20), ZIndex = 41,
+        }, button)
+        bind(name, "TextColor3", "text")
+        local bar = new("Frame", {
+            BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 1),
+            Position = UDim2.new(0.5, 0, 1, -8), Size = UDim2.new(0.6, 0, 0, 4), ZIndex = 41,
+        }, button)
+        new("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
+        entries[i] = { def = def, button = button, bar = bar, stroke = st }
+
+        -- toque = liga/desliga; arrastar = mover
+        local dragging, moved, activeInput, startPos, startOff = false, false, nil, nil, nil
+        button.InputBegan:Connect(function(input)
+            local t = input.UserInputType
+            if t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1 then
+                dragging, moved, activeInput = true, false, input
+                startPos = Vector2.new(input.Position.X, input.Position.Y)
+                startOff = Vector2.new(button.Position.X.Offset, button.Position.Y.Offset)
+            end
+        end)
+        track(UserInputService.InputChanged:Connect(function(input)
+            if not dragging then return end
+            local t = input.UserInputType
+            if t == Enum.UserInputType.Touch then
+                if input ~= activeInput then return end
+            elseif t ~= Enum.UserInputType.MouseMovement then
+                return
+            end
+            local delta = Vector2.new(input.Position.X, input.Position.Y) - startPos
+            if delta.Magnitude > 6 then moved = true end
+            if moved then
+                local screen = ScreenGui.AbsoluteSize
+                button.Position = UDim2.fromOffset(
+                    math.clamp(startOff.X + delta.X, 0, math.max(0, screen.X - SIZE)),
+                    math.clamp(startOff.Y + delta.Y, 0, math.max(0, screen.Y - SIZE)))
+            end
+        end))
+        track(UserInputService.InputEnded:Connect(function(input)
+            if not dragging then return end
+            local t = input.UserInputType
+            if t == Enum.UserInputType.Touch then
+                if input ~= activeInput then return end
+            elseif t ~= Enum.UserInputType.MouseButton1 then
+                return
+            end
+            dragging, activeInput = false, nil
+            if not moved then setToggle(def.feature, not State[def.feature]) end
+        end))
+
+        onChange[def.show] = function(on) button.Visible = on end
+    end
+
+    -- indicador: barra na cor de destaque quando a funcao esta ligada
+    function refreshScreenButtons()
+        for _, e in ipairs(entries) do
+            local on = State[e.def.feature]
+            e.bar.BackgroundColor3 = on and palette.accent or palette.box
+            e.stroke.Color = on and palette.accent or palette.border
+        end
+    end
+    table.insert(paletteHooks, refreshScreenButtons)
+    refreshScreenButtons()
 end
 
 ------------------------------------------------------------------
@@ -1498,6 +1772,9 @@ onChange.LightBoost = setLightBoost
 onChange.Bots = function(on)
     if on then scanBots() end
 end
+onChange.AntiBot = function(on)
+    if on then scanBots() end
+end
 
 ------------------------------------------------------------------
 -- LOOPS
@@ -1526,21 +1803,49 @@ track(RunService.RenderStepped:Connect(function(dt)
     end
 end))
 
--- Speed + Fly
+-- Speed + Jump + Fly
+local lastSpeedSet = nil
+local jumpSaved = nil
+local function restoreJump()
+    local hum = getHum()
+    if hum and jumpSaved then
+        pcall(function()
+            hum.UseJumpPower = jumpSaved.useJP
+            if jumpSaved.useJP then hum.JumpPower = jumpSaved.jp else hum.JumpHeight = jumpSaved.jh end
+        end)
+    end
+    jumpSaved = nil
+end
+
 track(RunService.RenderStepped:Connect(function()
     local hum = getHum()
     if hum then
-        if hum.WalkSpeed ~= SPEED_VALUE then origSpeed = hum.WalkSpeed end
+        -- guarda a velocidade original (so quando nao fomos nos que mudamos)
+        if lastSpeedSet == nil or hum.WalkSpeed ~= lastSpeedSet then origSpeed = hum.WalkSpeed end
         if State.Speed then
-            if hum.MoveDirection.Magnitude > 0 then
-                hum.WalkSpeed = SPEED_VALUE
-            else
-                hum.WalkSpeed = origSpeed
-            end
+            local target = hum.MoveDirection.Magnitude > 0 and Tuning.speed or origSpeed
+            if hum.WalkSpeed ~= target then hum.WalkSpeed = target end
+            lastSpeedSet = target
             speedApplied = true
         elseif speedApplied then
             hum.WalkSpeed = origSpeed
+            lastSpeedSet = nil
             speedApplied = false
+        end
+
+        if State.Jump then
+            if not jumpSaved then
+                jumpSaved = { useJP = hum.UseJumpPower, jh = hum.JumpHeight, jp = hum.JumpPower }
+            end
+            if hum.UseJumpPower then hum.UseJumpPower = false end
+            if hum.JumpHeight ~= Tuning.jump then hum.JumpHeight = Tuning.jump end
+        elseif jumpSaved then
+            restoreJump()
+        end
+
+        if State.AutoJump and not capture.active and hum.FloorMaterial ~= Enum.Material.Air
+            and hum:GetState() ~= Enum.HumanoidStateType.Jumping then
+            hum.Jump = true
         end
     end
 
@@ -1561,11 +1866,39 @@ track(RunService.RenderStepped:Connect(function()
                 if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir = dir - Vector3.new(0, 1, 0) end
             end
             if dir.Magnitude > 0 then dir = dir.Unit end
-            flyLV.VectorVelocity = dir * FLY_SPEED
+            flyLV.VectorVelocity = dir * Tuning.fly
             flyAO.CFrame = cam.CFrame
         end
     elseif flyActive or flyAtt then
         destroyFly()
+    end
+end))
+
+-- Anti Nextbot: se um bot chegar perto, te joga para longe
+local antiElapsed = 0
+track(RunService.Heartbeat:Connect(function(dt)
+    if not State.AntiBot then return end
+    antiElapsed = antiElapsed + dt
+    if antiElapsed < 0.1 then return end
+    antiElapsed = 0
+    local hrp = getHrp()
+    if not hrp then return end
+    local myChar = LocalPlayer.Character
+    for model in pairs(botSet) do
+        if not model.Parent then
+            botSet[model] = nil
+        elseif model ~= myChar and not Players:GetPlayerFromCharacter(model) then
+            local root = model:FindFirstChild("HumanoidRootPart")
+            local h = model:FindFirstChildOfClass("Humanoid")
+            if root and h and h.Health > 0 then
+                local offset = hrp.Position - root.Position
+                if offset.Magnitude < Tuning.antiRange then
+                    local away = offset.Magnitude > 0.1 and offset.Unit or Vector3.new(1, 0, 0)
+                    hrp.CFrame = CFrame.new(hrp.Position + away * 100 + Vector3.new(0, 50, 0)) * hrp.CFrame.Rotation
+                    break
+                end
+            end
+        end
     end
 end))
 
@@ -1649,46 +1982,8 @@ task.spawn(function()
     local ok, err = pcall(function()
         local ContextActionService = cloneref(game:GetService("ContextActionService"))
 
-        -- Seta customizada (PNG 48x60 gerado do SVG, embutido em base64)
-        local CURSOR_B64 = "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"
         local CURSOR_SIZE = Vector2.new(24, 30)
         local CURSOR_TIP = Vector2.new(2, 2) -- ponta da seta dentro da imagem
-
-        local B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        local function b64decode(data)
-            local lookup = {}
-            for i = 1, #B64_CHARS do
-                lookup[string.byte(B64_CHARS, i)] = i - 1
-            end
-            local out, n = {}, 0
-            local buffer, bits = 0, 0
-            for i = 1, #data do
-                local v = lookup[string.byte(data, i)]
-                if v then
-                    buffer = buffer * 64 + v
-                    bits = bits + 6
-                    if bits >= 8 then
-                        bits = bits - 8
-                        local byte = math.floor(buffer / 2 ^ bits)
-                        buffer = buffer % 2 ^ bits
-                        n = n + 1
-                        out[n] = string.char(byte)
-                    end
-                end
-            end
-            return table.concat(out)
-        end
-
-        local function loadCursorAsset()
-            local getAsset = getcustomasset or getsynasset
-            if not (writefile and getAsset) then return nil end
-            local okAsset, result = pcall(function()
-                writefile("MovementSense_cursor.png", b64decode(CURSOR_B64))
-                return getAsset("MovementSense_cursor.png")
-            end)
-            if okAsset and result and result ~= "" then return result end
-            return nil
-        end
 
         -- GUI do cursor (acima de tudo, mesma origem do GetMouseLocation)
         do
@@ -1887,12 +2182,12 @@ local function cleanup()
     restoreCollisions()
     local hum = getHum()
     if hum and speedApplied then hum.WalkSpeed = origSpeed end
+    pcall(restoreJump)
     for model in pairs(espGuis) do removeEsp(model) end
     pcall(function() RunService:UnbindFromRenderStep("MovementSenseCapture") end)
     if capture.set then pcall(capture.set, false) end
     if capture.cleanup then pcall(capture.cleanup) end
     if mobile.gui then pcall(function() mobile.gui:Destroy() end) end
-    if avatarFx.remove then pcall(avatarFx.remove) end
     ScreenGui:Destroy()
     getgenv().BaconCleanup = nil
 end
