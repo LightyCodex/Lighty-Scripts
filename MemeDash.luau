@@ -30,7 +30,7 @@ end
 if setfpscap then pcall(setfpscap, 240) end
 
 -- Constantes
-local VERSION = "V4.2.6"
+local VERSION = "V4.2.7"
 local METER = 0.28                  -- 1 stud = 0.28 m (usado no ESP)
 local FARM_HEIGHT = 100 / METER     -- 100 m reais em studs (~357)
 local SPEED_VALUE = 60
@@ -1548,7 +1548,7 @@ local TABS = {
 do
     local left, right = buildPage("Movement", "Farm")
     toggleRow(left, "Speed (X)", "Speed")
-    uiRefs.speed = createSlider(left, 16, 500, function() return Tuning.speed end, function(v) Tuning.speed = v end, " speed")
+    uiRefs.speed = createSlider(left, 16, 70, function() return Tuning.speed end, function(v) Tuning.speed = v end, " speed")
     toggleRow(left, "Fly (E)", "Fly")
     uiRefs.flySpeed = createSlider(left, 20, 300, function() return Tuning.fly end, function(v) Tuning.fly = v end, " speed")
     toggleRow(left, "Noclip", "Noclip")
@@ -1705,7 +1705,7 @@ do
         "Korblox", "Jump", "AutoJump", "AntiBot", "Watermark", "Resizable",
         "BtnSpeed", "BtnFly", "BtnNoclip", "BtnJump", "BtnAutoJump",
     }
-    local TUNING_RANGES = { speed = { 16, 500 }, fly = { 20, 300 }, jump = { 10, 300 }, antiRange = { 10, 200 } }
+    local TUNING_RANGES = { speed = { 16, 70 }, fly = { 20, 300 }, jump = { 10, 300 }, antiRange = { 10, 200 } }
 
     local function collectConfig()
         local state, tuning = {}, {}
@@ -2567,68 +2567,17 @@ local function restoreJump()
     jumpSaved = nil
 end
 
--- Jogos com movimento proprio (MemeDash): o WalkSpeed e ignorado. O script do jogo le o atributo "VipSpeed"
--- (tetos macios) e tem tetos FIXOS no codigo (70 / 75). Enquanto o Speed estiver ligado: o atributo e mantido e
--- as constantes de teto das funcoes do script "movement" passam a seguir o slider (nunca abaixo do original).
--- Ao desligar, tudo volta ao original. Precisa de getgc + debug.getconstants/setconstant (se faltar, so o atributo).
-local vip = { orig = nil, on = false, script = nil, hooks = {}, scanning = false, last = nil, warned = false }
-local CAP_TARGETS = { [70] = true, [75] = true, [75.00001] = true }
-
-function vip.unpatch()
-    for _, h in ipairs(vip.hooks) do
-        pcall(debug.setconstant, h.fn, h.idx, h.orig)
-    end
-    vip.hooks = {}
-    vip.script = nil
-    vip.last = nil
-end
-
+-- Jogos com movimento proprio (MemeDash): o WalkSpeed e ignorado; o teto de velocidade do script do jogo
+-- le o atributo "VipSpeed" do jogador. Enquanto o Speed estiver ligado, ele e mantido; ao desligar, volta ao original.
+local vip = { orig = nil, on = false }
 function vip.restore()
-    vip.unpatch()
     if vip.on then
         vip.on = false
         pcall(function() LocalPlayer:SetAttribute("VipSpeed", vip.orig) end)
     end
 end
 
-function vip.scan(target)
-    vip.scanning = true
-    local found = {}
-    pcall(function()
-        for _, cfn in ipairs(getgc(true)) do
-            local isLua = type(cfn) == "function" and (not islclosure or islclosure(cfn))
-            if isLua then
-                local okEnv, sc = pcall(function() return getfenv(cfn).script end)
-                if okEnv and sc == target then
-                    local okC, ks = pcall(debug.getconstants, cfn)
-                    if okC and type(ks) == "table" then
-                        for cidx, cval in pairs(ks) do
-                            if type(cval) == "number" and CAP_TARGETS[cval] then
-                                table.insert(found, { fn = cfn, idx = cidx, orig = cval })
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end)
-    if vip.on then
-        vip.hooks = found
-    end
-    vip.script = target
-    vip.last = nil
-    vip.scanning = false
-end
-
-function vip.apply(cap)
-    if vip.last == cap then return end
-    vip.last = cap
-    for _, h in ipairs(vip.hooks) do
-        pcall(debug.setconstant, h.fn, h.idx, math.max(h.orig, cap))
-    end
-end
-
-function vip.step()
+track(RunService.RenderStepped:Connect(function()
     if State.Speed then
         if not vip.on then
             vip.on = true
@@ -2637,27 +2586,8 @@ function vip.step()
         if LocalPlayer:GetAttribute("VipSpeed") ~= Tuning.speed then
             LocalPlayer:SetAttribute("VipSpeed", Tuning.speed)      -- reaplica se o jogo limpar o valor
         end
-        local mvs = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("movement")
-        if mvs and getgc and debug.getconstants and debug.setconstant then
-            if vip.script ~= mvs and not vip.scanning then
-                vip.hooks = {}
-                vip.script = nil
-                task.spawn(vip.scan, mvs)
-            end
-            if vip.script == mvs then
-                vip.apply(Tuning.speed)
-            end
-        end
     elseif vip.on then
         vip.restore()
-    end
-end
-
-track(RunService.RenderStepped:Connect(function()
-    local okv, errv = pcall(vip.step)
-    if not okv and not vip.warned then
-        vip.warned = true
-        warn("[MovementSense] speed: " .. tostring(errv))
     end
 
     local hum = getHum()
